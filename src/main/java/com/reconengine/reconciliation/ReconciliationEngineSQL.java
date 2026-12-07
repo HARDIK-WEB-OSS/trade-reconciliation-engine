@@ -106,21 +106,26 @@ public final class ReconciliationEngineSQL implements AutoCloseable {
     }
 
     /**
-     * FULL OUTER JOIN + CASE WHEN to classify each tradeId as MISSING_TRADE
-     * (executed only), UNMATCHED_TRADE (settled only), or MATCHED (present
-     * on both sides - field-level comparison happens separately).
+     * H2 does not support FULL OUTER JOIN, so it's emulated here with two
+     * LEFT JOINs combined via UNION ALL: one finds executed-only rows
+     * (MISSING_TRADE), the other finds settled-only rows (UNMATCHED_TRADE).
+     * Together they cover exactly what a FULL OUTER JOIN would give us for
+     * the non-matching rows - which is all we need here, since matched rows
+     * are handled separately by findFieldMismatches().
      */
     private List<Break> findStructuralBreaks() throws SQLException {
         String sql = """
-                SELECT
-                    COALESCE(e.trade_id, s.trade_id) AS trade_id,
-                    CASE
-                        WHEN e.trade_id IS NOT NULL AND s.trade_id IS NULL THEN 'MISSING_TRADE'
-                        WHEN e.trade_id IS NULL AND s.trade_id IS NOT NULL THEN 'UNMATCHED_TRADE'
-                        ELSE 'MATCHED'
-                    END AS break_type
+                SELECT e.trade_id AS trade_id, 'MISSING_TRADE' AS break_type
                 FROM executed_trades e
-                FULL OUTER JOIN settled_trades s ON e.trade_id = s.trade_id
+                LEFT JOIN settled_trades s ON e.trade_id = s.trade_id
+                WHERE s.trade_id IS NULL
+
+                UNION ALL
+
+                SELECT s.trade_id AS trade_id, 'UNMATCHED_TRADE' AS break_type
+                FROM settled_trades s
+                LEFT JOIN executed_trades e ON s.trade_id = e.trade_id
+                WHERE e.trade_id IS NULL
                 """;
 
         List<Break> breaks = new ArrayList<>();
@@ -129,9 +134,6 @@ public final class ReconciliationEngineSQL implements AutoCloseable {
             while (rs.next()) {
                 String tradeId = rs.getString("trade_id");
                 String breakTypeStr = rs.getString("break_type");
-                if ("MATCHED".equals(breakTypeStr)) {
-                    continue;
-                }
                 BreakType breakType = BreakType.valueOf(breakTypeStr);
                 String details = breakType == BreakType.MISSING_TRADE
                         ? "Trade present in executed blotter but absent from settlement file"

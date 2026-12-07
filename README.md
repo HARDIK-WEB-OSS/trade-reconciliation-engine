@@ -37,7 +37,7 @@ config.yaml -> TradeGenerator -> trades_executed.csv / trades_settled.csv
                     +---------------------+---------------------+
                     |                                           |
       ReconciliationEngineCollections            ReconciliationEngineSQL (H2/JDBC)
-        (Map-based manual outer join)              (FULL OUTER JOIN + CASE WHEN)
+        (Map-based manual outer join)            (LEFT JOINs + UNION ALL, H2 lacks FULL OUTER JOIN)
                     |                                           |
                     +--------------- must agree ----------------+
                                           |

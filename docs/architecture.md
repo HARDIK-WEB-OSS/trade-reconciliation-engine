@@ -66,9 +66,10 @@ The task deliberately implements the same comparison logic twice:
    `tradeId`, a manual outer join, and field-by-field `if` comparisons. This
    is the "obviously correct" reference implementation.
 2. **`ReconciliationEngineSQL`** - loads both CSVs into an H2 in-memory
-   database over plain JDBC and expresses the same join as SQL (`FULL OUTER JOIN`
-   for structural breaks, `INNER JOIN` + `CASE WHEN` flags for field-level
-   mismatches).
+   database over plain JDBC and expresses the same join as SQL. Structural
+   breaks use two `LEFT JOIN` queries combined with `UNION ALL` (H2 does not
+   support `FULL OUTER JOIN`), and field-level mismatches use an `INNER JOIN`
+   with `CASE WHEN` flags for price, quantity, settlement date, and side.
 
 Real reconciliation systems at trading firms are frequently SQL-based
 (batch jobs against a warehouse) but engineers still need to reason about
