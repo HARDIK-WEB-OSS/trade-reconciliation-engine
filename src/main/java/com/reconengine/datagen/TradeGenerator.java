@@ -69,7 +69,11 @@ public final class TradeGenerator {
             BigDecimal price = randomPrice();
             LocalDate tradeDate = randomRecentTradeDate();
             LocalDate settlementDate = addBusinessDays(tradeDate, config.slaSettlementConventionDays());
-            SettlementStatus status = randomStatus();
+            // Base trades always settle cleanly. PENDING status (which can trip the
+            // T+1 SLA check) is introduced ONLY by the deliberate AGING_BREACH
+            // injection path below - never randomly here - so every aging breach
+            // the SlaAgingChecker finds is one we actually recorded in ground truth.
+            SettlementStatus status = SettlementStatus.SETTLED;
 
             Trade executedTrade = new Trade(tradeId, clientId, securityId, side, quantity, price,
                     tradeDate, settlementDate, status);
@@ -200,13 +204,6 @@ public final class TradeGenerator {
             date = date.minusDays(1);
         }
         return date;
-    }
-
-    private SettlementStatus randomStatus() {
-        double r = random.nextDouble();
-        if (r < 0.85) return SettlementStatus.SETTLED;
-        if (r < 0.95) return SettlementStatus.PENDING;
-        return SettlementStatus.FAILED;
     }
 
     private LocalDate addBusinessDays(LocalDate start, int businessDays) {
