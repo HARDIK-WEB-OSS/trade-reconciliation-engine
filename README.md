@@ -1,5 +1,7 @@
 # Trade Reconciliation & Break Detection Engine
 
+![Build Status](https://github.com/HARDIK-WEB-OSS/trade-reconciliation-engine/actions/workflows/build.yml/badge.svg)
+
 A Java/Maven simulation of the trade reconciliation workflow run by
 Operations teams at investment banks and trading firms: detect and classify
 mismatches ("**breaks**") between a front-office trade execution blotter and
