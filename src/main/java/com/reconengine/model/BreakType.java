@@ -12,5 +12,6 @@ public enum BreakType {
     SETTLEMENT_DATE_MISMATCH,
     AGING_BREACH,           // stuck PENDING past T+1
     SIDE_MISMATCH,          // opportunistic extra check: buy/sell flipped
+    DUPLICATE_TRADE,
     NONE                    // sentinel used internally; never emitted in reports
 }

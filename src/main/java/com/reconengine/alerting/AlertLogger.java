@@ -13,17 +13,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 
-/**
- * Simulates escalation to an Ops desk: every CRITICAL-severity break is
- * logged, both to the console (via SLF4J) and appended to alert_log.txt.
- *
- * This is deliberately a stub - see README "Known Limitations". No real
- * email/Slack/PagerDuty integration is implemented; a production version
- * would swap writeAlertFile()'s body for a call to whatever messaging
- * system Ops actually watches.
- */
 public final class AlertLogger {
-
     private static final Logger log = LoggerFactory.getLogger(AlertLogger.class);
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -43,7 +33,6 @@ public final class AlertLogger {
 
         if (criticalBreaks.isEmpty()) {
             log.info("No CRITICAL breaks found - nothing to escalate to Ops desk.");
-            return 0;
         }
 
         try {
@@ -55,6 +44,7 @@ public final class AlertLogger {
         try (PrintWriter writer = new PrintWriter(Files.newBufferedWriter(Path.of(alertLogPath)))) {
             String runTimestamp = LocalDateTime.now().format(TS_FMT);
             writer.println("=== Trade Reconciliation Alert Log — run at " + runTimestamp + " ===");
+            writer.println("CRITICAL breaks escalated: " + criticalBreaks.size());
             for (Break b : criticalBreaks) {
                 String formatted = "[%s] CRITICAL ESCALATION -> Ops Desk | tradeId=%s | breakType=%s | %s"
                         .formatted(runTimestamp, b.tradeId(), b.breakType(), b.details());

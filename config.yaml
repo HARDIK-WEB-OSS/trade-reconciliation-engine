@@ -7,6 +7,24 @@ dataGeneration:
   clients: ["CLIENT_ALPHA", "CLIENT_BETA", "CLIENT_GAMMA"]
   breakInjectionRate: 0.09 # 9% of trades get a deliberately injected break
   randomSeed: 42            # fixed seed -> reproducible runs
+  # clean trades whose settled price differs by less than the matching tolerance
+  # (e.g. back office carrying a 4dp average price). These must NOT be flagged;
+  # they exist so the false-positive count measures something.
+  withinToleranceNoiseRate: 0.10
+  # trades that legitimately settle as N:1 (partial fills -> one block) or
+  # 1:N (one execution -> allocations), plus some short-allocated ones that are
+  # real breaks. Exercises AggregateMatcher.
+  splitScenarioRate: 0.04
+
+matching:
+  priceToleranceAbs: 0.01   # price units; absorbs 4dp-vs-2dp rounding
+  priceToleranceBps: 1      # basis points of the larger price; the wider leg wins
+  quantityTolerance: 0      # shares; equities normally reconcile quantity exactly
+
+evaluation:
+  # seed for the held-out break set (break types the matcher was not written
+  # against). Deliberately different from randomSeed.
+  heldOutSeed: 7
 
 sla:
   settlementConventionDays: 1   # T+1, Indian equity market standard

@@ -4,7 +4,6 @@ import com.reconengine.classification.BreakClassifier;
 import com.reconengine.model.Break;
 import com.reconengine.model.Trade;
 
-import java.math.BigDecimal;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -20,8 +19,16 @@ import static com.reconengine.model.BreakType.*;
  * produce byte-for-byte identical Break output (see BreakDetectionTest).
  */
 public final class ReconciliationEngineCollections {
-
     private final BreakClassifier classifier = new BreakClassifier();
+    private final MatchingTolerance tolerance;
+
+    public ReconciliationEngineCollections() {
+        this(MatchingTolerance.EXACT);
+    }
+
+    public ReconciliationEngineCollections(MatchingTolerance tolerance) {
+        this.tolerance = Objects.requireNonNull(tolerance);
+    }
 
     public List<Break> reconcile(List<Trade> executedTrades, List<Trade> settledTrades) {
         Map<String, Trade> executedById = toMap(executedTrades);
@@ -33,19 +40,19 @@ public final class ReconciliationEngineCollections {
         allTradeIds.addAll(settledById.keySet());
 
         List<Break> breaks = new ArrayList<>();
+        breaks.addAll(duplicates(executedTrades, true));
+        breaks.addAll(duplicates(settledTrades, false));
 
         for (String tradeId : allTradeIds) {
             Trade executed = executedById.get(tradeId);
             Trade settled = settledById.get(tradeId);
 
             if (executed != null && settled == null) {
-                breaks.add(classifier.toBreak(tradeId, MISSING_TRADE,
-                        "Trade present in executed blotter but absent from settlement file"));
+                breaks.add(classifier.toBreak(tradeId, MISSING_TRADE, BreakDetails.MISSING));
                 continue;
             }
             if (executed == null && settled != null) {
-                breaks.add(classifier.toBreak(tradeId, UNMATCHED_TRADE,
-                        "Trade present in settlement file with no matching executed record"));
+                breaks.add(classifier.toBreak(tradeId, UNMATCHED_TRADE, BreakDetails.UNMATCHED));
                 continue;
             }
 
@@ -59,30 +66,39 @@ public final class ReconciliationEngineCollections {
     private List<Break> compareFields(String tradeId, Trade executed, Trade settled) {
         List<Break> breaks = new ArrayList<>();
 
-        if (priceDiffers(executed.price(), settled.price())) {
+        if (!tolerance.pricesMatch(executed.price(), settled.price())) {
             breaks.add(classifier.toBreak(tradeId, PRICE_MISMATCH,
-                    "Executed price=%s vs settled price=%s".formatted(executed.price(), settled.price())));
+                    BreakDetails.priceMismatch(executed.price(), settled.price())));
         }
-        if (executed.quantity() != settled.quantity()) {
+        if (!tolerance.quantitiesMatch(executed.quantity(), settled.quantity())) {
             breaks.add(classifier.toBreak(tradeId, QUANTITY_MISMATCH,
-                    "Executed qty=%d vs settled qty=%d".formatted(executed.quantity(), settled.quantity())));
+                    BreakDetails.quantityMismatch(executed.quantity(), settled.quantity())));
         }
         if (!executed.settlementDate().equals(settled.settlementDate())) {
             breaks.add(classifier.toBreak(tradeId, SETTLEMENT_DATE_MISMATCH,
-                    "Executed settlementDate=%s vs settled settlementDate=%s"
-                            .formatted(executed.settlementDate(), settled.settlementDate())));
+                    BreakDetails.settlementDateMismatch(executed.settlementDate(), settled.settlementDate())));
         }
         if (executed.side() != settled.side()) {
             breaks.add(classifier.toBreak(tradeId, SIDE_MISMATCH,
-                    "Executed side=%s vs settled side=%s".formatted(executed.side(), settled.side())));
+                    BreakDetails.sideMismatch(executed.side(), settled.side())));
         }
 
         return breaks;
     }
 
-    private boolean priceDiffers(BigDecimal a, BigDecimal b) {
-        // compareTo (not equals!) so scale differences like 100.50 vs 100.5000 don't false-positive
-        return a.compareTo(b) != 0;
+    private List<Break> duplicates(List<Trade> trades, boolean executedSide) {
+        Map<String, Integer> counts = new HashMap<>(trades.size() * 2);
+        for (Trade t : trades) {
+            counts.merge(t.tradeId(), 1, Integer::sum);
+        }
+        List<Break> out = new ArrayList<>();
+        counts.forEach((id, n) -> {
+            if (n > 1) {
+                out.add(classifier.toBreak(id, DUPLICATE_TRADE, BreakDetails.duplicate(executedSide, n)));
+            }
+        });
+        out.sort(Comparator.comparing(Break::tradeId));
+        return out;
     }
 
     private Map<String, Trade> toMap(List<Trade> trades) {

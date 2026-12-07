@@ -1,0 +1,11 @@
+package com.reconengine.datagen;
+
+public enum HeldOutBreakType {
+    SECURITY_MISMATCH,
+    ACCOUNT_MISMATCH,
+    TRADE_DATE_MISMATCH,
+    SETTLEMENT_FAILED,
+    SETTLED_BEFORE_TRADE_DATE,
+    TRADE_ID_CORRUPTION,
+    PRICE_DECIMAL_SHIFT
+}

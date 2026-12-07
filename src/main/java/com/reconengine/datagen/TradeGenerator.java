@@ -3,6 +3,7 @@ package com.reconengine.datagen;
 import com.opencsv.CSVWriter;
 import com.reconengine.config.EngineConfig;
 import com.reconengine.model.*;
+import com.reconengine.reconciliation.MatchingTolerance;
 
 import java.io.FileWriter;
 import java.io.IOException;
@@ -24,31 +25,30 @@ import java.util.*;
  * can report a detection accuracy percentage.
  */
 public final class TradeGenerator {
-
-    private static final DateTimeFormatterHolder DATE_FMT = new DateTimeFormatterHolder();
-
     private final EngineConfig config;
+    private final MatchingTolerance tolerance;
     private final Random random;
 
     public TradeGenerator(EngineConfig config) {
         this.config = config;
+        this.tolerance = config.matchingTolerance();
         this.random = new Random(config.randomSeed());
     }
 
-    /**
-     * The seven break "flavors" this generator knows how to inject.
-     * MISSING_TRADE and UNMATCHED_TRADE are structural (row-level);
-     * the rest are field-level mutations applied to the settled copy of
-     * an otherwise-matching trade.
-     */
     private enum InjectableBreak {
         MISSING_TRADE,
-        UNMATCHED_TRADE,
         PRICE_MISMATCH,
         QUANTITY_MISMATCH,
         SETTLEMENT_DATE_MISMATCH,
         AGING_BREACH,
-        SIDE_MISMATCH
+        SIDE_MISMATCH,
+        DUPLICATE_TRADE
+    }
+
+    private enum SplitScenario {
+        SPLIT_FILLS,
+        SPLIT_ALLOCATIONS,
+        SHORT_ALLOCATION
     }
 
     public GeneratedDataSet generate() {
@@ -56,38 +56,30 @@ public final class TradeGenerator {
         List<Trade> settled = new ArrayList<>();
         Map<String, List<BreakType>> groundTruth = new LinkedHashMap<>();
 
-        List<String> securities = config.securities();
-        List<String> clients = config.clients();
         int n = config.tradeCount();
 
         for (int i = 1; i <= n; i++) {
-            String tradeId = "TRD" + String.format("%06d", i);
-            String clientId = clients.get(random.nextInt(clients.size()));
-            String securityId = securities.get(random.nextInt(securities.size()));
-            Side side = random.nextBoolean() ? Side.BUY : Side.SELL;
-            long quantity = 10L + random.nextInt(990); // 10..999 shares
-            BigDecimal price = randomPrice();
-            LocalDate tradeDate = randomRecentTradeDate();
-            LocalDate settlementDate = addBusinessDays(tradeDate, config.slaSettlementConventionDays());
-            // Base trades always settle cleanly. PENDING status (which can trip the
-            // T+1 SLA check) is introduced ONLY by the deliberate AGING_BREACH
-            // injection path below - never randomly here - so every aging breach
-            // the SlaAgingChecker finds is one we actually recorded in ground truth.
-            SettlementStatus status = SettlementStatus.SETTLED;
-
-            Trade executedTrade = new Trade(tradeId, clientId, securityId, side, quantity, price,
-                    tradeDate, settlementDate, status);
-            executed.add(executedTrade);
+            Trade base = randomTrade("TRD" + String.format("%06d", i));
 
             boolean injectBreak = random.nextDouble() < config.breakInjectionRate();
-            if (!injectBreak) {
-                // clean trade: settled record is an exact copy
-                settled.add(executedTrade);
+            if (injectBreak) {
+                InjectableBreak breakKind = InjectableBreak.values()[random.nextInt(InjectableBreak.values().length)];
+                applyBreak(base, breakKind, executed, settled, groundTruth);
                 continue;
             }
 
-            InjectableBreak breakKind = InjectableBreak.values()[random.nextInt(InjectableBreak.values().length)];
-            applyBreak(executedTrade, breakKind, settled, groundTruth);
+            if (random.nextDouble() < config.splitScenarioRate()) {
+                SplitScenario scenario = SplitScenario.values()[random.nextInt(SplitScenario.values().length)];
+                applySplit(base, scenario, executed, settled, groundTruth);
+                continue;
+            }
+
+            executed.add(base);
+            if (random.nextDouble() < config.withinToleranceNoiseRate()) {
+                settled.add(withinToleranceCopy(base));
+            } else {
+                settled.add(base);
+            }
         }
 
         // Extra unmatched trades: rows that exist only on the settled side,
@@ -95,77 +87,162 @@ public final class TradeGenerator {
         int extraUnmatchedCount = Math.max(1, (int) Math.round(n * config.breakInjectionRate() * 0.15));
         for (int i = 0; i < extraUnmatchedCount; i++) {
             String tradeId = "TRDX" + String.format("%05d", i + 1);
-            String clientId = clients.get(random.nextInt(clients.size()));
-            String securityId = securities.get(random.nextInt(securities.size()));
-            Side side = random.nextBoolean() ? Side.BUY : Side.SELL;
-            long quantity = 10L + random.nextInt(990);
-            BigDecimal price = randomPrice();
-            LocalDate tradeDate = randomRecentTradeDate();
-            LocalDate settlementDate = addBusinessDays(tradeDate, config.slaSettlementConventionDays());
-
-            Trade extra = new Trade(tradeId, clientId, securityId, side, quantity, price,
-                    tradeDate, settlementDate, SettlementStatus.SETTLED);
-            settled.add(extra);
+            settled.add(randomTrade(tradeId));
             groundTruth.put(tradeId, List.of(BreakType.UNMATCHED_TRADE));
         }
 
         return new GeneratedDataSet(executed, settled, groundTruth);
     }
 
-    private void applyBreak(Trade executedTrade, InjectableBreak kind, List<Trade> settled,
-                             Map<String, List<BreakType>> groundTruth) {
-        String tradeId = executedTrade.tradeId();
+    private Trade randomTrade(String tradeId) {
+        List<String> securities = config.securities();
+        List<String> clients = config.clients();
+        String clientId = clients.get(random.nextInt(clients.size()));
+        String securityId = securities.get(random.nextInt(securities.size()));
+        Side side = random.nextBoolean() ? Side.BUY : Side.SELL;
+        long quantity = 10L + random.nextInt(990); // 10..999 shares
+        BigDecimal price = randomPrice();
+        LocalDate tradeDate = randomRecentTradeDate();
+        LocalDate settlementDate = addBusinessDays(tradeDate, config.slaSettlementConventionDays());
+        // Base trades always settle cleanly. PENDING status (which can trip the
+        // T+1 SLA check) is introduced ONLY by the deliberate AGING_BREACH
+        // the SlaAgingChecker finds is one we actually recorded in ground truth.
+        return new Trade(tradeId, clientId, securityId, side, quantity, price,
+                tradeDate, settlementDate, SettlementStatus.SETTLED);
+    }
+
+    private void applyBreak(Trade base, InjectableBreak kind, List<Trade> executed, List<Trade> settled,
+                            Map<String, List<BreakType>> groundTruth) {
+        String tradeId = base.tradeId();
 
         switch (kind) {
             case MISSING_TRADE -> {
+                executed.add(base);
                 // deliberately do NOT add a settled counterpart
                 groundTruth.put(tradeId, List.of(BreakType.MISSING_TRADE));
             }
-            case UNMATCHED_TRADE -> {
-                // this "kind" was picked for an existing executed trade, but
-                // UNMATCHED_TRADE really means settled-only rows; re-route it
-                // to a clean match here and let the dedicated extra-rows loop
-                // (see generate()) cover UNMATCHED_TRADE cases instead.
-                settled.add(executedTrade);
-            }
             case PRICE_MISMATCH -> {
-                BigDecimal skew = executedTrade.price()
+                executed.add(base);
+                BigDecimal skew = base.price()
                         .multiply(BigDecimal.valueOf(0.01 + random.nextDouble() * 0.05))
                         .setScale(2, RoundingMode.HALF_UP);
-                BigDecimal mismatchedPrice = executedTrade.price().add(skew);
-                settled.add(withPrice(executedTrade, mismatchedPrice));
+                BigDecimal mismatchedPrice = base.price().add(skew);
+                while (tolerance.pricesMatch(base.price(), mismatchedPrice)) {
+                    mismatchedPrice = mismatchedPrice.add(skew.max(new BigDecimal("0.01")));
+                }
+                settled.add(withPrice(base, mismatchedPrice));
                 groundTruth.put(tradeId, List.of(BreakType.PRICE_MISMATCH));
             }
             case QUANTITY_MISMATCH -> {
-                long delta = 1 + random.nextInt(20);
-                long mismatchedQty = random.nextBoolean()
-                        ? executedTrade.quantity() + delta
-                        : Math.max(1, executedTrade.quantity() - delta);
-                settled.add(withQuantity(executedTrade, mismatchedQty));
+                executed.add(base);
+                long delta = tolerance.quantityAbs() + 1 + random.nextInt(20);
+                long mismatchedQty = random.nextBoolean() || base.quantity() - delta < 1
+                        ? base.quantity() + delta
+                        : base.quantity() - delta;
+                settled.add(withQuantity(base, mismatchedQty));
                 groundTruth.put(tradeId, List.of(BreakType.QUANTITY_MISMATCH));
             }
             case SETTLEMENT_DATE_MISMATCH -> {
-                LocalDate shifted = executedTrade.settlementDate().plusDays(1 + random.nextInt(3));
-                settled.add(withSettlementDate(executedTrade, shifted));
+                executed.add(base);
+                LocalDate shifted = base.settlementDate().plusDays(1 + random.nextInt(3));
+                settled.add(withSettlementDate(base, shifted));
                 groundTruth.put(tradeId, List.of(BreakType.SETTLEMENT_DATE_MISMATCH));
             }
             case AGING_BREACH -> {
-                // push settlement date well into the past while keeping status PENDING,
-                // so (today - settlementDate) > T+1 business days -> SLA breach
                 LocalDate agedSettlementDate = LocalDate.now().minusDays(5 + random.nextInt(10));
-                Trade aged = new Trade(executedTrade.tradeId(), executedTrade.clientId(),
-                        executedTrade.securityId(), executedTrade.side(), executedTrade.quantity(),
-                        executedTrade.price(), executedTrade.tradeDate(), agedSettlementDate,
-                        SettlementStatus.PENDING);
-                settled.add(aged);
+                LocalDate agedTradeDate = subtractBusinessDays(agedSettlementDate, config.slaSettlementConventionDays());
+                Trade agedExecuted = new Trade(base.tradeId(), base.clientId(), base.securityId(), base.side(),
+                        base.quantity(), base.price(), agedTradeDate, agedSettlementDate, SettlementStatus.SETTLED);
+                executed.add(agedExecuted);
+                settled.add(withStatus(agedExecuted, SettlementStatus.PENDING));
                 groundTruth.put(tradeId, List.of(BreakType.AGING_BREACH));
             }
+            case DUPLICATE_TRADE -> {
+                executed.add(base);
+                settled.add(base);
+                settled.add(base);
+                groundTruth.put(tradeId, List.of(BreakType.DUPLICATE_TRADE));
+            }
             case SIDE_MISMATCH -> {
-                Side flipped = executedTrade.side() == Side.BUY ? Side.SELL : Side.BUY;
-                settled.add(withSide(executedTrade, flipped));
+                executed.add(base);
+                Side flipped = base.side() == Side.BUY ? Side.SELL : Side.BUY;
+                settled.add(withSide(base, flipped));
                 groundTruth.put(tradeId, List.of(BreakType.SIDE_MISMATCH));
             }
         }
+    }
+
+    private void applySplit(Trade base, SplitScenario scenario, List<Trade> executed, List<Trade> settled,
+                            Map<String, List<BreakType>> groundTruth) {
+        String parentId = base.tradeId();
+        int parts = scenario == SplitScenario.SHORT_ALLOCATION ? 3 + random.nextInt(2) : 2 + random.nextInt(3);
+        long[] qtys = partition(Math.max(base.quantity(), parts), parts);
+        long total = Arrays.stream(qtys).sum();
+
+        switch (scenario) {
+            case SPLIT_FILLS -> {
+                List<Trade> fills = new ArrayList<>();
+                for (int k = 0; k < parts; k++) {
+                    BigDecimal px = base.price()
+                            .multiply(BigDecimal.valueOf(1 + (random.nextDouble() - 0.5) * 0.01))
+                            .setScale(2, RoundingMode.HALF_UP);
+                    fills.add(withIdQtyPrice(base, parentId + "-F" + (k + 1), qtys[k], px));
+                }
+                executed.addAll(fills);
+                BigDecimal notional = BigDecimal.ZERO;
+                for (Trade f : fills) {
+                    notional = notional.add(f.price().multiply(BigDecimal.valueOf(f.quantity())));
+                }
+                BigDecimal vwap = notional.divide(BigDecimal.valueOf(total), 4, RoundingMode.HALF_UP);
+                settled.add(withIdQtyPrice(base, parentId, total, vwap));
+            }
+            case SPLIT_ALLOCATIONS, SHORT_ALLOCATION -> {
+                Trade parent = withIdQtyPrice(base, parentId, total, base.price());
+                executed.add(parent);
+                int dropped = scenario == SplitScenario.SHORT_ALLOCATION ? random.nextInt(parts) : -1;
+                for (int k = 0; k < parts; k++) {
+                    if (k != dropped) {
+                        settled.add(withIdQtyPrice(base, parentId + "-A" + (k + 1), qtys[k], base.price()));
+                    }
+                }
+                if (scenario == SplitScenario.SHORT_ALLOCATION) {
+                    groundTruth.put(parentId, List.of(BreakType.QUANTITY_MISMATCH));
+                }
+            }
+        }
+    }
+
+    private long[] partition(long total, int n) {
+        long[] out = new long[n];
+        long remaining = total;
+        for (int k = 0; k < n - 1; k++) {
+            long maxForThis = remaining - (n - 1 - k);
+            long part = 1 + (long) (random.nextDouble() * Math.max(1, maxForThis * 0.6));
+            part = Math.min(part, maxForThis);
+            out[k] = part;
+            remaining -= part;
+        }
+        out[n - 1] = remaining;
+        return out;
+    }
+
+    private Trade withinToleranceCopy(Trade t) {
+        BigDecimal absLeg = tolerance.priceAbs();
+        BigDecimal relLeg = t.price().multiply(tolerance.priceBps()).divide(BigDecimal.valueOf(10_000), 8, RoundingMode.DOWN);
+        BigDecimal allowed = absLeg.max(relLeg);
+        BigDecimal nudge = allowed.multiply(BigDecimal.valueOf(random.nextDouble() * 0.9))
+                .setScale(4, RoundingMode.DOWN);
+        BigDecimal px = random.nextBoolean() ? t.price().add(nudge) : t.price().subtract(nudge);
+        if (!tolerance.pricesMatch(t.price(), px)) {
+            px = t.price();
+        }
+        long qty = t.quantity();
+        if (tolerance.quantityAbs() > 0) {
+            long q = qty + (random.nextBoolean() ? 1 : -1) * random.nextLong(tolerance.quantityAbs() + 1);
+            qty = Math.max(1, q);
+        }
+        return new Trade(t.tradeId(), t.clientId(), t.securityId(), t.side(), qty, px,
+                t.tradeDate(), t.settlementDate(), t.settlementStatus());
     }
 
     // ---- immutable "with" helpers (Trade is a record, so we rebuild it) ----
@@ -190,6 +267,16 @@ public final class TradeGenerator {
                 t.tradeDate(), t.settlementDate(), t.settlementStatus());
     }
 
+    private Trade withStatus(Trade t, SettlementStatus status) {
+        return new Trade(t.tradeId(), t.clientId(), t.securityId(), t.side(), t.quantity(), t.price(),
+                t.tradeDate(), t.settlementDate(), status);
+    }
+
+    private Trade withIdQtyPrice(Trade t, String tradeId, long quantity, BigDecimal price) {
+        return new Trade(tradeId, t.clientId(), t.securityId(), t.side(), quantity, price,
+                t.tradeDate(), t.settlementDate(), t.settlementStatus());
+    }
+
     // ---- random field helpers ----
 
     private BigDecimal randomPrice() {
@@ -202,6 +289,18 @@ public final class TradeGenerator {
         LocalDate date = LocalDate.now().minusDays(random.nextInt(30));
         while (date.getDayOfWeek() == DayOfWeek.SATURDAY || date.getDayOfWeek() == DayOfWeek.SUNDAY) {
             date = date.minusDays(1);
+        }
+        return date;
+    }
+
+    private LocalDate subtractBusinessDays(LocalDate start, int businessDays) {
+        LocalDate date = start;
+        int removed = 0;
+        while (removed < businessDays) {
+            date = date.minusDays(1);
+            if (date.getDayOfWeek() != DayOfWeek.SATURDAY && date.getDayOfWeek() != DayOfWeek.SUNDAY) {
+                removed++;
+            }
         }
         return date;
     }
@@ -260,9 +359,5 @@ public final class TradeGenerator {
                 writer.writeNext(new String[]{entry.getKey(), types});
             }
         }
-    }
-
-    /** Tiny placeholder so date formatting stays centralized if needed later. */
-    private static final class DateTimeFormatterHolder {
     }
 }

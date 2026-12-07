@@ -20,7 +20,7 @@ public final class BreakClassifier {
 
     public Severity classify(BreakType breakType) {
         return switch (breakType) {
-            case MISSING_TRADE, UNMATCHED_TRADE -> Severity.CRITICAL;
+            case MISSING_TRADE, UNMATCHED_TRADE, DUPLICATE_TRADE -> Severity.CRITICAL;
             case PRICE_MISMATCH, QUANTITY_MISMATCH, SIDE_MISMATCH -> Severity.HIGH;
             case SETTLEMENT_DATE_MISMATCH, AGING_BREACH -> Severity.MEDIUM;
             case NONE -> throw new IllegalArgumentException("Cannot classify a NONE break type");
