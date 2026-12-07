@@ -1,0 +1,20 @@
+# Trade Reconciliation Engine - configuration
+# Loaded via SnakeYAML at startup by com.reconengine.config.EngineConfig
+
+dataGeneration:
+  tradeCount: 600          # total trades generated on the "executed" side
+  securities: ["INFY", "TCS", "RELIANCE", "HDFCBANK", "ICICIBANK", "WIPRO"]
+  clients: ["CLIENT_ALPHA", "CLIENT_BETA", "CLIENT_GAMMA"]
+  breakInjectionRate: 0.09 # 9% of trades get a deliberately injected break
+  randomSeed: 42            # fixed seed -> reproducible runs
+
+sla:
+  settlementConventionDays: 1   # T+1, Indian equity market standard
+  # a PENDING trade is an SLA breach once (today - settlementDate) > this many business days
+
+output:
+  directory: "output"
+  breakReportFile: "break_report.csv"
+  summaryFile: "summary.txt"
+  alertLogFile: "alert_log.txt"
+  clearOutputDirOnRun: true   # ensures idempotent runs, no duplicated rows
