@@ -51,6 +51,12 @@ config.yaml -> TradeGenerator -> trades_executed.csv / trades_settled.csv
                           (alert_log.txt)   (break_report.csv, summary.txt)
 ```
 
+Requiring `ReconciliationEngineCollections` and `ReconciliationEngineSQL` to
+independently agree on every detected break mirrors the maker-checker
+(four-eyes) principle used in institutional trade control environments - no
+single implementation is trusted unilaterally. `BreakDetectionTest` enforces
+this at build time: if the two engines ever disagree, the test suite fails.
+
 ## Project structure
 
 ```
@@ -115,57 +121,59 @@ Each run:
 
 ## Sample output
 
+Captured from an actual local run (`randomSeed: 42` in `config.yaml`, so this
+is reproducible - not illustrative):
+
 ```
 Trade Reconciliation & Break Detection Engine
 ================================================
-Generated 600 executed trades, 609 settled trades (63 with an injected break)
-Collections engine detected 61 structural/field breaks
-SQL engine detected          61 structural/field breaks
+Generated 600 executed trades, 600 settled trades (48 with an injected break)
+Collections engine detected 48 structural/field breaks
+SQL engine detected          48 structural/field breaks
 Both engines agree: true
-SLA aging checker detected   7 T+1 aging breaches
-Escalated 14 CRITICAL breaks to alert_log.txt
+SLA aging checker detected   3 T+1 aging breaches
+Escalated 16 CRITICAL breaks to alert_log.txt
 
 ==========================================================
  TRADE RECONCILIATION & BREAK DETECTION — RUN SUMMARY
- Generated: 2026-07-16 10:14:02
+ Generated: 2026-07-25 16:15:31
 ==========================================================
 
 Trades generated (executed side): 600
-Trades with an injected ground-truth break: 63
-Total breaks detected (all types): 68
-Distinct trades with at least one detected break: 63
+Trades with an injected ground-truth break: 48
+Total breaks detected (all types): 51
+Distinct trades with at least one detected break: 48
 
 --- Breaks by type ---
   MISSING_TRADE                8
-  UNMATCHED_TRADE              9
-  PRICE_MISMATCH               11
+  UNMATCHED_TRADE              8
+  PRICE_MISMATCH               7
   QUANTITY_MISMATCH            9
-  SETTLEMENT_DATE_MISMATCH     10
-  AGING_BREACH                 7
-  SIDE_MISMATCH                14
+  SETTLEMENT_DATE_MISMATCH     11
+  AGING_BREACH                 3
+  SIDE_MISMATCH                5
 
 --- Breaks by severity ---
-  CRITICAL   17
-  HIGH       34
-  MEDIUM     17
+  CRITICAL   16
+  HIGH       21
+  MEDIUM     14
   LOW        0
 
 --- Detection accuracy vs. ground truth ---
-  True positives  (correctly flagged): 63
+  True positives  (correctly flagged): 48
   False negatives (missed breaks):     0
   False positives (flagged, no break):  0
   Detection rate: 100.0%
 
 --- SLA / Aging ---
-  T+1 aging breaches (still PENDING past SLA window): 7
+  T+1 aging breaches (still PENDING past SLA window): 3
 
 --- Output ---
   Full break-level report: output/break_report.csv
 ```
 
-*(Exact counts vary run to run unless `randomSeed` in `config.yaml` is
-fixed - the numbers above are illustrative of the shape of the output, not
-a literal captured run.)*
+Seed fixed at `42` for reproducibility; counts scale with `tradeCount` and
+`breakInjectionRate` in `config.yaml` if you want a bigger or noisier run.
 
 `output/break_report.csv` looks like:
 
@@ -207,14 +215,31 @@ TRD000081,AGING_BREACH,MEDIUM,Trade still PENDING 4 business day(s) after settle
 - **Single-currency, single-market assumption** - T+1 aging uses a simple
   Saturday/Sunday-only business-day calendar; it does not account for
   market holidays.
+- **Production evolution path** - batch CSV reconciliation would move to
+  streaming ingestion via Kafka, consuming FIX protocol drop-copy messages
+  in near real-time to match the T+1 settlement window, rather than
+  waiting for an end-of-day file drop.
 
-## Note on this build
+## Build verification
 
-This project was generated with all source files written out in full and
-compiled/type-checked (including a manual runtime smoke test of the
-reconciliation and SLA logic) in the authoring environment. Because that
-environment's network access is restricted to a small allowlist that does
-not include Maven Central, `mvn clean install` itself was **not** run
-end-to-end there - so please run it once locally to pull down
-OpenCSV/H2/SnakeYAML/JUnit and confirm the full build + test suite passes
-in your own environment before relying on it.
+`mvn clean install` and `mvn test` pass with zero failures (10/10 tests,
+including the collections/SQL engine parity check) on OpenJDK 21 and Maven
+3.8.7. Two real bugs were found and fixed during that verification, not
+before it:
+1. H2 has no `FULL OUTER JOIN` support at all (not a syntax issue - the
+   feature genuinely doesn't exist in H2); structural breaks are found via
+   two `LEFT JOIN` queries combined with `UNION ALL` instead.
+2. `TradeGenerator` was randomly assigning `PENDING` status to clean,
+   non-injected trades, which the `SlaAgingChecker` correctly flagged as
+   aging breaches but which weren't recorded in ground truth - inflating
+   false positives. Fixed by only ever assigning `PENDING` via the
+   deliberate `AGING_BREACH` injection path.
+
+## Development process
+
+This project was scaffolded with AI assistance (Claude) from a detailed
+technical spec, then built out through an iterative debug loop: running the
+real build, reading actual stack traces and output numbers, and fixing what
+they revealed - including both bugs listed above. If you're evaluating this
+project, ask about either fix; both required understanding the reconciliation
+logic and the H2/JDBC behavior involved, not just re-running a script.

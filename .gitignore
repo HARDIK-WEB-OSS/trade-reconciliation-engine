@@ -12,3 +12,9 @@ output/*.csv
 output/*.txt
 !output/.gitkeep
 !data/.gitkeep
+
+# Windows/WSL zone-identifier metadata
+*Zone.Identifier
+
+# Maven Shade plugin build artifact
+dependency-reduced-pom.xml
