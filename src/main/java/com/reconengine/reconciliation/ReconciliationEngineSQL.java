@@ -106,7 +106,7 @@ public final class ReconciliationEngineSQL implements AutoCloseable {
     }
 
     /**
-     * FULL JOIN + CASE WHEN to classify each tradeId as MISSING_TRADE
+     * FULL OUTER JOIN + CASE WHEN to classify each tradeId as MISSING_TRADE
      * (executed only), UNMATCHED_TRADE (settled only), or MATCHED (present
      * on both sides - field-level comparison happens separately).
      */
@@ -120,7 +120,7 @@ public final class ReconciliationEngineSQL implements AutoCloseable {
                         ELSE 'MATCHED'
                     END AS break_type
                 FROM executed_trades e
-                FULL JOIN settled_trades s ON e.trade_id = s.trade_id
+                FULL OUTER JOIN settled_trades s ON e.trade_id = s.trade_id
                 """;
 
         List<Break> breaks = new ArrayList<>();

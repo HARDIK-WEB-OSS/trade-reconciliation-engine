@@ -66,7 +66,7 @@ The task deliberately implements the same comparison logic twice:
    `tradeId`, a manual outer join, and field-by-field `if` comparisons. This
    is the "obviously correct" reference implementation.
 2. **`ReconciliationEngineSQL`** - loads both CSVs into an H2 in-memory
-   database over plain JDBC and expresses the same join as SQL (`FULL JOIN`
+   database over plain JDBC and expresses the same join as SQL (`FULL OUTER JOIN`
    for structural breaks, `INNER JOIN` + `CASE WHEN` flags for field-level
    mismatches).
 
